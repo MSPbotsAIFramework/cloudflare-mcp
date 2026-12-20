@@ -32,6 +32,7 @@ def cf_error(code: int, message: str):
 async def test_tools_list_snapshot(mcp):
     tools = await mcp.get_tools()
     assert set(tools.keys()) == {
+        "cloudflare_get_dns_record",
         "cloudflare_list_zones",
         "cloudflare_get_zone",
         "cloudflare_list_dns_records",
@@ -45,6 +46,7 @@ async def test_tools_list_snapshot(mcp):
         name: set(tool.parameters.get("required", [])) for name, tool in tools.items()
     }
     assert required_by_tool == {
+        "cloudflare_get_dns_record": {"zone_id", "record_id"},
         "cloudflare_list_zones": set(),
         "cloudflare_get_zone": {"zone_id"},
         "cloudflare_list_dns_records": {"zone_id"},
@@ -324,3 +326,17 @@ async def test_run_tool_closes_the_client_when_body_raises():
     import json as _json
 
     assert _json.loads(out)["error"]["code"] == "upstream_error"
+
+
+@respx.mock
+async def test_exact_dns_record(mcp):
+    route = respx.get(f"{BASE}/zones/z1/dns_records/r1").respond(
+        json=cf_envelope({"id": "r1", "private": "omit"})
+    )
+    args = {"zone_id": "z1", "record_id": "r1"}
+    result = await call_tool(mcp, "cloudflare_get_dns_record", args)
+    assert result["id"] == "r1" and "private" not in result
+    for field in args:
+        response = await call_tool(mcp, "cloudflare_get_dns_record", {**args, field: "../"})
+        assert response["error"]["code"] == "invalid_argument"
+    assert route.call_count == 1

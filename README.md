@@ -100,6 +100,7 @@ grants.
 |---|---|
 | `cloudflare_list_zones` | List the zones (domains) reachable by the supplied token, paginated. |
 | `cloudflare_get_zone` | Get one zone's details by id. |
+| `cloudflare_get_dns_record` | Get one DNS record in a zone. |
 | `cloudflare_list_dns_records` | List DNS records in a zone, optionally filtered by type/name. |
 | `cloudflare_create_dns_record` | Create a DNS record. |
 | `cloudflare_update_dns_record` | Partially update a DNS record (only the given fields change). |

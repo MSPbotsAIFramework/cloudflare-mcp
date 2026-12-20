@@ -22,7 +22,7 @@ def _record_summary(record: dict[str, Any]) -> dict[str, Any]:
 
 
 def register(mcp, client_factory: ClientFactory) -> None:
-    @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, idempotentHint=True))
+    @mcp.tool(meta={"category": "dns", "tags": ["cloudflare", "dns"]}, annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True))
     async def cloudflare_list_dns_records(
         zone_id: str,
         type: str | None = None,  # noqa: A002 -- matches Cloudflare's own field name
@@ -54,7 +54,7 @@ def register(mcp, client_factory: ClientFactory) -> None:
 
         return await run_tool(client_factory, body)
 
-    @mcp.tool(annotations=ToolAnnotations(destructiveHint=False, idempotentHint=False))
+    @mcp.tool(meta={"category": "dns", "tags": ["cloudflare", "dns"]}, annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False))
     async def cloudflare_create_dns_record(
         zone_id: str,
         type: str,  # noqa: A002
@@ -91,7 +91,7 @@ def register(mcp, client_factory: ClientFactory) -> None:
 
         return await run_tool(client_factory, body)
 
-    @mcp.tool(annotations=ToolAnnotations(destructiveHint=True, idempotentHint=True))
+    @mcp.tool(meta={"category": "dns", "tags": ["cloudflare", "dns"]}, annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=True))
     async def cloudflare_update_dns_record(
         zone_id: str,
         record_id: str,
@@ -135,7 +135,7 @@ def register(mcp, client_factory: ClientFactory) -> None:
 
         return await run_tool(client_factory, body)
 
-    @mcp.tool(annotations=ToolAnnotations(destructiveHint=True, idempotentHint=True))
+    @mcp.tool(meta={"category": "dns", "tags": ["cloudflare", "dns"]}, annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=True))
     async def cloudflare_delete_dns_record(zone_id: str, record_id: str) -> str:
         """Delete a DNS record by its exact id. Deleting an id that no longer
         exists returns a `not_found` error, not an exception -- safe to retry.
@@ -149,5 +149,23 @@ def register(mcp, client_factory: ClientFactory) -> None:
             data = await client.delete_dns_record(zone_id=zone_id, record_id=record_id)
             deleted_id = (data.get("result") or {}).get("id", record_id)
             return {"id": deleted_id, "deleted": True}
+
+        return await run_tool(client_factory, body)
+
+    @mcp.tool(
+        annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True),
+        meta={"category": "dns", "tags": ["cloudflare", "dns"]},
+    )
+    async def cloudflare_get_dns_record(zone_id: str, record_id: str) -> str:
+        """Get one DNS record by zone and record ID with the same fields as the list."""
+        import re
+        from ..errors import error_envelope
+
+        if not all(re.fullmatch(r"[A-Za-z0-9_-]{1,64}", v) for v in (zone_id, record_id)):
+            return error_envelope("invalid_argument", "Provide valid zone and record IDs.")
+
+        async def body(client):
+            data = await client.get_dns_record(zone_id, record_id)
+            return _record_summary(data["result"])
 
         return await run_tool(client_factory, body)

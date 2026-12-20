@@ -15,7 +15,7 @@ _SCOPED_KEYS: dict[str, str] = {"files": "files", "tags": "tags", "hosts": "host
 
 
 def register(mcp, client_factory: ClientFactory) -> None:
-    @mcp.tool(annotations=ToolAnnotations(destructiveHint=True, idempotentHint=True))
+    @mcp.tool(meta={"category": "cache", "tags": ["cloudflare", "cache"]}, annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=True))
     async def cloudflare_purge_cache(
         zone_id: str,
         mode: PurgeMode,

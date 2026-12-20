@@ -152,6 +152,9 @@ class CloudflareClient:
 
     # -- DNS records --------------------------------------------------------
 
+    async def get_dns_record(self, zone_id: str, record_id: str) -> dict[str, Any]:
+        return await self._request("GET", f"/zones/{zone_id}/dns_records/{record_id}")
+
     async def list_dns_records(
         self, *, zone_id: str, type_: str | None, name: str | None, page: int, per_page: int
     ) -> dict[str, Any]:

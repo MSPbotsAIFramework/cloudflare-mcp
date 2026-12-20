@@ -26,7 +26,7 @@ def _zone_summary(zone: dict[str, Any]) -> dict[str, Any]:
 
 
 def register(mcp, client_factory: ClientFactory) -> None:
-    @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, idempotentHint=True))
+    @mcp.tool(meta={"category": "zones", "tags": ["cloudflare", "zones"]}, annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True))
     async def cloudflare_list_zones(
         name: str | None = None,
         status: str | None = None,
@@ -56,7 +56,7 @@ def register(mcp, client_factory: ClientFactory) -> None:
 
         return await run_tool(client_factory, body)
 
-    @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, idempotentHint=True))
+    @mcp.tool(meta={"category": "zones", "tags": ["cloudflare", "zones"]}, annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True))
     async def cloudflare_get_zone(zone_id: str) -> str:
         """Get a single Cloudflare zone's details by its id.
 
