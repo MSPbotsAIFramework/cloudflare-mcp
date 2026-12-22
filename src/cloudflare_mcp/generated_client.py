@@ -29,6 +29,21 @@ _CODES = {400: "invalid_argument", 401: "unauthorized", 403: "unauthorized", 404
           409: "conflict", 422: "invalid_argument", 429: "rate_limited"}
 
 
+def _part(v: Any) -> tuple:
+    """One multipart part. A plain value is a form field. A dict {"content": ..., "filename": ..., "content_type": ...}
+    is a file part (worker modules, uploads): the filename and content type are sent as given."""
+    if isinstance(v, dict) and "content" in v and set(v) <= {"content", "filename", "content_type"}:
+        content = v["content"]
+        if isinstance(content, (dict, list)):
+            content = json.dumps(content)
+        return (v.get("filename"), content, v.get("content_type") or "application/octet-stream")
+    if isinstance(v, bool):
+        return (None, "true" if v else "false")
+    if isinstance(v, (dict, list)):
+        return (None, json.dumps(v), "application/json")
+    return (None, str(v))
+
+
 class CloudflareApiError(Exception):
     """Non-2xx (or success=false) Cloudflare answer. Carries status_code so generated.py can map it,
     and to_envelope() so the Cloudflare error codes/messages reach the caller."""
@@ -100,14 +115,15 @@ class GeneratedClient:
                       form_body=None, multipart_body=None, content=None, content_type=None, side_effect: bool = False, **_unused: Any) -> Any:
         if not path.startswith("/"):
             raise CloudflareApiError(400, [{"message": "Invalid path"}], method)
-        hdrs = {"Authorization": f"Bearer {self._token}", **(headers or {})}
+        # Operations that can answer in several content types (e.g. browser-run script) are asked for JSON, the only form the tools return.
+        hdrs = {"Authorization": f"Bearer {self._token}", "Accept": "application/json", **(headers or {})}
         kw: dict[str, Any] = {"params": params, "headers": hdrs}
         if json_body is not None:
             kw["json"] = json_body
         elif form_body is not None:
             kw["data"] = form_body
         elif multipart_body is not None:
-            kw["files"] = {k: (None, str(v)) for k, v in multipart_body.items()}
+            kw["files"] = {k: _part(v) for k, v in multipart_body.items()}
         elif content is not None:
             kw["content"] = content.encode() if isinstance(content, str) else content
             if content_type:

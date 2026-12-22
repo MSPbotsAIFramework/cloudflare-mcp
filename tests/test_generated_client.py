@@ -223,7 +223,22 @@ def test_classification_of_sensitive_operations():
 
     assert cls("PATCH", "/zones/{zone_id}/dns_records/{dns_record_id}") == "high_risk"
     assert cls("PUT", "/zones/{zone_id}/dns_records/{dns_record_id}") == "high_risk"
-    assert cls("POST", "/zones/{zone_id}/dns_records") == "write"
+    assert cls("POST", "/zones/{zone_id}/dns_records") == "high_risk"  # creating DNS/firewall/access/ruleset objects is as risky as PUT/PATCH/DELETE
+    for path in ("/zones/{zone_id}/dns_records/batch", "/zones/{zone_id}/pagerules", "/accounts/{account_id}/cfd_tunnel",
+                 "/accounts/{account_id}/access/apps", "/accounts/{account_id}/gateway/rules", "/zones/{zone_id}/rulesets",
+                 "/zones/{zone_id}/custom_hostnames", "/zones/{zone_id}/firewall/access_rules/rules"):
+        assert cls("POST", path) == "high_risk", path
+    # PII / session / access-credential reads are restricted_read
+    for path in ("/accounts/{account_id}/access/user_populations/{user_population_id}/users", "/accounts/{account_id}/gateway/audit_ssh_settings",
+                 "/accounts/{account_id}/alerting/v3/destinations/webhooks", "/zones/{zone_id}/session_identifier"):
+        assert cls("GET", path) == "restricted_read", path
+    # operations whose responses carry no secret are generated (checked against the spec response schemas)
+    assert cls("GET", "/accounts/{account_id}/challenges/widgets") in ("read", "restricted_read")
+    assert cls("DELETE", "/accounts/{account_id}/secondary_dns/tsigs/{tsig_id}") == "high_risk"
+    assert cls("POST", "/accounts/{account_id}/gateway/audit_ssh_settings/rotate_seed") == "high_risk"
+    assert cls("POST", "/accounts/{account_id}/cws/basic-auth-credentials/{credential_id}/secrets") == "high_risk"
+    for path in ("/accounts/{account_id}/cloudforce-one/v2/collections", "/accounts/{account_id}/media/watermarks", "/accounts/{account_id}/stream/watermarks"):
+        assert cls("POST", path) in ("write", "high_risk"), path
     assert cls("DELETE", "/accounts/{account_id}/access/apps/{app_id}") == "high_risk"
     assert cls("PUT", "/accounts/{account_id}/workers/scripts/{script_name}/secrets") == "high_risk"
     assert cls("DELETE", "/zones/{zone_id}") == "high_risk"
@@ -232,3 +247,41 @@ def test_classification_of_sensitive_operations():
     paths = {(o["method"], o["path"]) for o in OPS}
     assert ("POST", "/user/tokens") not in paths and ("POST", "/accounts/{account_id}/tokens") not in paths
     assert ("GET", "/accounts/{account_id}/cfd_tunnel/{tunnel_id}/token") not in paths
+
+
+def test_json_branch_operations_and_enums_are_generated():
+    paths = {(o["method"], o["path"]): o for o in OPS}
+    for key in (("POST", "/accounts/{account_id}/browser-run/script"), ("POST", "/accounts/{account_id}/browser-run/script/{session_id}"),
+                ("GET", "/accounts/{account_id}/workflows/{workflow_name}/instances/{instance_id}/step"),
+                ("POST", "/accounts/{account_id}/cloudforce-one/v2/brand-protection/letter/generate")):
+        assert key in paths, key
+    assert ("POST", "/accounts/{account_id}/browser-run/screenshot") not in paths  # JSON branch carries no payload (binary image)
+    wm = paths[("POST", "/accounts/{account_id}/stream/watermarks")]
+    assert wm["body"]["kind"] == "json"
+    # enums are kept (null stripped from nullable enums; large enums up to 120 values are no longer dropped)
+    st = next(p for p in next(o for o in OPS if o["oid"] == "email_security_list_domains" or o["path"].endswith("/email-security/domains") and o["method"] == "GET")["params"] if p["wire"] == "status")
+    assert st["enum"] and None not in st["enum"]
+    qt = next(p for o in OPS if "/radar/dns/summary/" in o["path"] or o["path"].endswith("/radar/dns/timeseries") for p in o["params"] if p["wire"] == "queryType")
+    assert qt["enum"] and "AAAA" in qt["enum"]
+    sb = next(p for o in OPS if o["path"] == "/accounts/{account_id}/cloudforce-one/events" and o["method"] == "GET" for p in o["params"] if p["wire"] == "searchBranches")
+    assert sb["type"] == "string" and "JSON-encoded" in sb["desc"]
+
+
+async def test_accept_json_header_and_multipart_file_parts():
+    seen = []
+
+    def handler(req):
+        seen.append(req)
+        return httpx.Response(200, json={"result": {}, "success": True})
+
+    c = GeneratedClient("tok", http_client=httpx.AsyncClient(transport=httpx.MockTransport(handler), base_url="https://api.cloudflare.com/client/v4"))
+    await c.request("GET", "/zones")
+    assert seen[0].headers["Accept"] == "application/json"
+    await c.request("PUT", "/accounts/a/workers/scripts/s", multipart_body={
+        "metadata": {"content": {"main_module": "w.js"}, "content_type": "application/json"},
+        "w.js": {"content": "export default {}", "filename": "w.js", "content_type": "application/javascript+module"},
+        "flag": True, "plain": "x"})
+    body = seen[1].content.decode()
+    assert 'name="w.js"; filename="w.js"' in body and "application/javascript+module" in body
+    assert 'name="metadata"' in body and "application/json" in body and '{"main_module": "w.js"}' in body
+    assert 'name="flag"' in body and "\r\ntrue\r\n" in body and 'name="plain"' in body
