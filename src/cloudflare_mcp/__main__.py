@@ -6,10 +6,11 @@ import uvicorn
 
 from .server import build_app
 from .settings import settings
+from .tools import explicit
 
 
 def main() -> None:
-    app = build_app()
+    app = build_app(check_grant=explicit.opened)
     uvicorn.run(app, host=settings.mcp_http_host, port=settings.mcp_http_port)
 
 

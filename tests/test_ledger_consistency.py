@@ -21,7 +21,16 @@ def test_single_source_for_the_ops_table():
 
 
 async def test_every_ledger_tool_name_is_registered():
-    reg = await build_mcp(check_grant=lambda n: True).get_tools()
+    from fastmcp import FastMCP
+
+    from cloudflare_mcp.server import EXISTING_TOOLS
+    from cloudflare_mcp.tools import generated
+
+    reg = dict(await build_mcp(check_grant=lambda n: True).get_tools())
+    everything = FastMCP("all")  # the production server registers plain reads only (SERVED); register all four classes here
+    generated.register(everything, lambda: None, check_grant=lambda n: True, existing=EXISTING_TOOLS,
+                       served=("read", "restricted_read", "write", "high_risk"))
+    reg.update(await everything.get_tools())
     snap = _snapshot()
     assert len(snap) > 3000
     missing = [t for _, _, _, t in snap if t not in reg]

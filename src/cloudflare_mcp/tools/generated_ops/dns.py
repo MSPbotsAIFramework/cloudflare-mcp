@@ -1395,7 +1395,7 @@ OPS = [{'name': 'cloudflare_account_level_custom_nameservers_list_account_54cc17
  {'name': 'cloudflare_dns_records_for_a_zone_export_dns_records',
   'method': 'GET',
   'path': '/zones/{zone_id}/dns_records/export',
-  'cls': 'read',
+  'cls': 'restricted_read',
   'summary': 'Export DNS Records. Export your [BIND config](https://en.wikipedia.org/wiki/Zone_file "Zone file") through this endpoint. '
              'Use the same record filters as the List DNS Records endpoint to export only matching stored records. By default, the SOA '
              'record (stored or generated) and assigned apex NS records, where applicable,…',
@@ -2006,7 +2006,7 @@ OPS = [{'name': 'cloudflare_account_level_custom_nameservers_list_account_54cc17
  {'name': 'cloudflare_dnssec_list_dnssec_zsks',
   'method': 'GET',
   'path': '/zones/{zone_id}/dnssec/zsk',
-  'cls': 'read',
+  'cls': 'restricted_read',
   'summary': 'List DNSSEC ZSKs. List the Zone Signing Keys (ZSKs) that DNSSEC uses for the zone.',
   'params': [{'py': 'zone_id',
               'wire': 'zone_id',

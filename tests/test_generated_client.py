@@ -34,7 +34,7 @@ def _factory():
 
 
 _APP = FastMCP("t")  # registering ~3.6k tools takes seconds: one shared app, handler and grant swapped per test
-generated.register(_APP, _factory, check_grant=lambda n: _STATE["grant"](n))
+generated.register(_APP, _factory, check_grant=lambda n: _STATE["grant"](n), served=("read", "restricted_read", "write", "high_risk"))
 
 
 def make_app(handler, grant=lambda n: True):
@@ -212,8 +212,10 @@ async def test_default_server_registers_only_hand_written_tools_and_grant_regist
     base = set((await build_mcp().get_tools()))
     assert not any(n.startswith("cloudflare_dns_records_for_a_zone") for n in base)
     full = await build_mcp(check_grant=lambda n: True).get_tools()
-    assert len(full) == len(base) + len(OPS)
-    assert all(full[o["name"]].meta["requiresExplicitGrant"] is True for o in OPS[:50])
+    reads = [o for o in OPS if o["cls"] == "read"]  # only plain reads are registered (SERVED)
+    assert len(full) == len(base) + len(reads)
+    assert all(full[o["name"]].meta["requiresExplicitGrant"] is True for o in reads[:50])
+    assert not any(o["name"] in full for o in OPS if o["cls"] != "read")
     assert not set(BY) & base  # generated names never shadow the existing hand-written tools
 
 
