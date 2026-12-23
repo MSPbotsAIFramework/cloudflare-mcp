@@ -5781,7 +5781,7 @@ OPS = [{'name': 'cloudflare_aig_billing_get_credit_balance',
  {'name': 'cloudflare_monetization_check_account_eligibility',
   'method': 'POST',
   'path': '/accounts/{account_id}/monetization',
-  'cls': 'read',
+  'cls': 'write',
   'summary': 'Check account monetization eligibility. Checks the account for Monetization Gateway eligibility and returns its pending, '
              'approved, or rejected decision.',
   'params': [{'py': 'account_id',

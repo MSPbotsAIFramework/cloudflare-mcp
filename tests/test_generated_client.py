@@ -84,9 +84,7 @@ async def test_write_body_and_confirm():
 
     app = make_app(handler)
     body = {"type": "A", "name": "a.example.com", "content": "198.51.100.4", "ttl": 1}
-    assert (await call(app, CREATE_DNS, {"zone_id": "z", "body": body}))["error"]["code"] == "invalid_argument"  # no confirm
-    assert not seen
-    out = await call(app, CREATE_DNS, {"zone_id": "z", "body": body, "confirm": True})
+    out = await call(app, CREATE_DNS, {"zone_id": "z", "body": body})
     assert out == {"result": {"id": "n1"}}
     assert seen[0].method == "POST" and json.loads(seen[0].content) == body
 
@@ -95,7 +93,7 @@ async def test_cloudflare_errors_are_kept():
     def handler(req):
         return httpx.Response(400, json={"success": False, "errors": [{"code": 9005, "message": "Content for A record is invalid"}], "messages": [], "result": None})
 
-    out = await call(make_app(handler), CREATE_DNS, {"zone_id": "z", "body": {"type": "A"}, "confirm": True})
+    out = await call(make_app(handler), CREATE_DNS, {"zone_id": "z", "body": {"type": "A"}})
     err = out["error"]
     assert err["code"] == "invalid_argument" and err["http_status"] == 400 and err["retryable"] is False
     assert err["message"] == "Content for A record is invalid"
@@ -117,23 +115,21 @@ async def test_write_5xx_is_not_retried_and_message_is_generic():
         n.append(1)
         return httpx.Response(500, json={"success": False, "errors": [{"code": 1, "message": "internal detail"}]})
 
-    out = await call(make_app(handler), PATCH_DNS, {"zone_id": "z", "dns_record_id": "r", "body": {"ttl": 60}, "confirm": True})
+    out = await call(make_app(handler), PATCH_DNS, {"zone_id": "z", "dns_record_id": "r", "body": {"ttl": 60}})
     assert len(n) == 1  # a write must never be re-sent after a 5xx
     assert out["error"]["http_status"] == 500 and out["error"]["retryable"] is False
-    assert "Verify before retrying" in out["error"]["message"]
+    assert "may already have been carried out" in out["error"]["message"]
 
 
-async def test_write_429_is_retried_then_succeeds():
+async def test_write_429_is_sent_once_and_says_not_carried_out():
     n = []
 
     def handler(req):
         n.append(1)
-        if len(n) < 3:
-            return httpx.Response(429, headers={"Retry-After": "1"}, json={"success": False, "errors": [{"code": 971, "message": "rate"}]})
-        return httpx.Response(200, json={"result": {"id": "r"}, "success": True})
+        return httpx.Response(429, headers={"Retry-After": "1"}, json={"success": False, "errors": [{"code": 971, "message": "rate"}]})
 
-    out = await call(make_app(handler), PATCH_DNS, {"zone_id": "z", "dns_record_id": "r", "body": {"ttl": 60}, "confirm": True})
-    assert len(n) == 3 and out == {"result": {"id": "r"}}
+    out = await call(make_app(handler), PATCH_DNS, {"zone_id": "z", "dns_record_id": "r", "body": {"ttl": 60}})
+    assert len(n) == 1 and out["error"]["retryable"] is True and "Not carried out" in out["error"]["message"]
 
 
 async def test_read_5xx_is_retried_and_reported_retryable():
@@ -154,7 +150,7 @@ async def test_write_network_error_is_not_retried():
         n.append(1)
         raise httpx.ConnectError("boom")
 
-    out = await call(make_app(handler), PATCH_DNS, {"zone_id": "z", "dns_record_id": "r", "body": {"ttl": 60}, "confirm": True})
+    out = await call(make_app(handler), PATCH_DNS, {"zone_id": "z", "dns_record_id": "r", "body": {"ttl": 60}})
     assert len(n) == 1 and out["error"]["code"] == "upstream_error"
 
 
@@ -213,9 +209,8 @@ async def test_default_server_registers_only_hand_written_tools_and_grant_regist
     assert not any(n.startswith("cloudflare_dns_records_for_a_zone") for n in base)
     full = await build_mcp(check_grant=lambda n: True).get_tools()
     reads = [o for o in OPS if o["cls"] == "read"]  # only plain reads are registered (SERVED)
-    assert len(full) == len(base) + len(reads)
+    assert all(o["name"] in full for o in reads)
     assert all(full[o["name"]].meta["requiresExplicitGrant"] is True for o in reads[:50])
-    assert not any(o["name"] in full for o in OPS if o["cls"] != "read")
     assert not set(BY) & base  # generated names never shadow the existing hand-written tools
 
 

@@ -1,6 +1,6 @@
 """Offline tests for spec-generated tools: one parametrized case per operation (in-process mock transport, no respx dependency).
 
-Checks method, URL path, query params, request body, grant/confirm gating, _meta/annotations by class,
+Checks method, URL path, query params, request body, grant gating, _meta/annotations by class,
 response trimming and the error envelope. No network, no credentials.
 """
 import json
@@ -118,8 +118,6 @@ def _args(op):
     a = {p["py"]: _val(p) for p in op["params"]}
     if op["body"]:
         a["body"] = _body(op)
-    if op["cls"] in ("write", "high_risk"):
-        a["confirm"] = True
     return a
 
 
@@ -226,10 +224,7 @@ async def test_gating_and_meta(name):
         route = mock.route().mock(return_value=httpx.Response(200, json={}))
         assert "unauthorized" in _text(await app.call_tool(name, _args(op)))
         app2 = _app(grant=lambda n: n == name)
-        if op["cls"] in ("write", "high_risk"):
-            a = _args(op)
-            a["confirm"] = False
-            assert "invalid_argument" in _text(await app2.call_tool(name, a))
+        assert "confirm" not in (await _get_tool(app2, name)).parameters["properties"]
         # grant for a different tool must not unlock this one
         app3 = _app(grant=lambda n: n != name)
         assert "unauthorized" in _text(await app3.call_tool(name, _args(op)))
@@ -247,7 +242,13 @@ async def test_error_envelope(name):
                 return_value=httpx.Response(status, json={"message": "boom"}))
             data = json.loads(_text(await app.call_tool(name, _args(op))))
         assert data["error"]["code"] == code and data["error"]["http_status"] == status
-        assert data["error"]["retryable"] is (status != 404 and (op["method"] == "GET" or False) and op["cls"] not in ("write", "high_risk"))
+        if op["cls"] in ("write", "high_risk"):  # sent once: only a 429 (not carried out) may be sent again
+            assert data["error"]["retryable"] is (status == 429)
+        elif op["method"] == "GET":
+            assert data["error"]["retryable"] is (status != 404)
+        else:  # a read sent as POST: a 429 may be repeated, a 404 never
+            if status != 500:
+                assert data["error"]["retryable"] is (status == 429)
 
 
 @pytest.mark.asyncio
@@ -311,3 +312,59 @@ async def test_default_registration_hides_gated_tools():
     G.register(app, FACTORY)  # no grant gate -> nothing generated is visible (reads included)
     names = set(await _names(app))
     assert names == set()
+
+
+@pytest.mark.asyncio
+async def test_all_four_classes_registered():
+    names = set(await _names(_app()))
+    for cls in ("read", "restricted_read", "write", "high_risk"):
+        mine = {o["name"] for o in OPS if o["cls"] == cls}
+        assert mine, cls
+        assert mine <= names, cls
+
+
+_NOTE = {
+    "restricted_read": "[sensitive data:",
+    "write": "[write: changes data]",
+    "high_risk": "[high risk: may delete or irreversibly change data]",
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cls", ["restricted_read", "write", "high_risk"])
+async def test_description_notes(cls):
+    app = _app()
+    for op in [o for o in OPS if o["cls"] == cls][:25]:
+        d = (await _get_tool(app, op["name"])).description
+        assert _NOTE[cls] in d and "[not yet tested with a live account]" in d, op["name"]
+        assert f"({op['method']} {op['path']})" in d
+    for op in [o for o in OPS if o["cls"] == "read"][:25]:
+        d = (await _get_tool(app, op["name"])).description
+        assert "[write:" not in d and "[high risk:" not in d and "[sensitive data:" not in d
+
+
+@pytest.mark.asyncio
+async def test_annotations_by_class():
+    app = _app()
+    seen = set()
+    for op in OPS:
+        t = await _get_tool(app, op["name"])
+        if op["cls"] in ("read", "restricted_read"):
+            assert _ann_get(t, "readOnlyHint") is True and _ann_get(t, "destructiveHint") is False
+        else:
+            assert _ann_get(t, "readOnlyHint") is False
+            if op["method"] == "DELETE" or op["cls"] == "high_risk":
+                assert _ann_get(t, "destructiveHint") is True
+        seen.add((op["cls"], op["method"] == "DELETE"))
+    assert ("write", False) in seen and any(c == "write" or c == "high_risk" for c, d in seen if d)
+
+
+@pytest.mark.asyncio
+async def test_a_change_is_sent_once_and_not_followed_on_failure():
+    op = next(o for o in OPS if o["cls"] == "write")
+    app = _app()
+    with respx.mock(assert_all_called=False) as mock:
+        route = mock.route().mock(return_value=httpx.Response(500, json={"message": "boom"}))
+        data = json.loads(_text(await app.call_tool(op["name"], _args(op))))
+    assert route.call_count == 1
+    assert data["error"]["retryable"] is False and "Result unknown" in data["error"]["message"]

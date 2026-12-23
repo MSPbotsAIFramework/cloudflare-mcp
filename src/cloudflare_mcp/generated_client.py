@@ -13,11 +13,17 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 from typing import Any
 
 import httpx
 
+from .errors import NOT_RUN, UNKNOWN
 from .settings import settings
+
+# httpx logs full request URLs at INFO; some path parameters (deploy hook ids, invite codes) are secrets.
+for _name in ("httpx", "httpcore"):
+    logging.getLogger(_name).setLevel(logging.WARNING)
 
 CONNECT_TIMEOUT = 5.0
 READ_TIMEOUT = 30.0
@@ -48,8 +54,12 @@ class CloudflareApiError(Exception):
     """Non-2xx (or success=false) Cloudflare answer. Carries status_code so generated.py can map it,
     and to_envelope() so the Cloudflare error codes/messages reach the caller."""
 
-    def __init__(self, status_code: int, errors: list[dict[str, Any]], method: str):
+    def __init__(self, status_code: int, errors: list[dict[str, Any]], method: str, write: bool | None = None):
         self.status_code = status_code
+        self.write = (method != "GET") if write is None else write
+        # a write is refused (real reason known) only by a 4xx other than 408; 429 is not carried out
+        self.refused = self.write and ((400 <= status_code < 500 and status_code not in (408, 429)) or (status_code < 300 and bool(errors)))
+        self.retryable = (status_code == 429) if self.write else (status_code == 429 or status_code >= 500)
         self.errors = errors
         self.method = method
         self._code = _CODES.get(status_code, "upstream_error")
@@ -57,14 +67,17 @@ class CloudflareApiError(Exception):
         super().__init__(first or f"Cloudflare returned HTTP {status_code}")
 
     def to_envelope(self) -> str:
-        retryable = self.method == "GET" and (self.status_code == 429 or self.status_code >= 500)
-        if self.method != "GET" and self.status_code >= 500:
-            msg = "Could not confirm the change. Verify before retrying."
-            errs: list[dict[str, Any]] = []
+        errs: list[dict[str, Any]] = []
+        if self.write and self.status_code == 429:
+            msg = NOT_RUN
+        elif self.write and not self.refused:
+            msg = UNKNOWN
+        elif 300 <= self.status_code < 400:
+            msg = f"Cloudflare answered with a redirect (HTTP {self.status_code}); it was not followed."
         else:
             msg = str(self)
             errs = [{"code": e.get("code"), "message": str(e.get("message", ""))[:300]} for e in self.errors[:5]]
-        err: dict[str, Any] = {"code": self._code, "message": msg[:400], "retryable": retryable, "http_status": self.status_code}
+        err: dict[str, Any] = {"code": self._code, "message": msg[:400], "retryable": self.retryable, "http_status": self.status_code}
         if errs:
             err["cloudflare_errors"] = errs
         return json.dumps({"error": err}, ensure_ascii=False)
@@ -112,12 +125,12 @@ class GeneratedClient:
             await self._client.aclose()
 
     async def request(self, method: str, path: str, *, params=None, json_body=None, headers=None,
-                      form_body=None, multipart_body=None, content=None, content_type=None, side_effect: bool = False, **_unused: Any) -> Any:
+                      form_body=None, multipart_body=None, content=None, content_type=None, side_effect: bool = False, read_only: bool = False, **_unused: Any) -> Any:
         if not path.startswith("/"):
             raise CloudflareApiError(400, [{"message": "Invalid path"}], method)
         # Operations that can answer in several content types (e.g. browser-run script) are asked for JSON, the only form the tools return.
         hdrs = {"Authorization": f"Bearer {self._token}", "Accept": "application/json", **(headers or {})}
-        kw: dict[str, Any] = {"params": params, "headers": hdrs}
+        kw: dict[str, Any] = {"params": params, "headers": hdrs, "follow_redirects": False}
         if json_body is not None:
             kw["json"] = json_body
         elif form_body is not None:
@@ -128,7 +141,7 @@ class GeneratedClient:
             kw["content"] = content.encode() if isinstance(content, str) else content
             if content_type:
                 hdrs["Content-Type"] = content_type
-        write = method != "GET" or side_effect  # GET-typed operations that change state are treated as writes
+        write = (method != "GET" and not read_only) or side_effect  # read_only: a read sent as POST
         attempt, elapsed = 0, 0.0
         while True:
             try:
@@ -141,7 +154,7 @@ class GeneratedClient:
                 elapsed += wait
                 attempt += 1
                 continue
-            retry = resp.status_code == 429 or (not write and resp.status_code in (500, 502, 503, 504))
+            retry = (not write and resp.status_code == 429) or (not write and resp.status_code in (500, 502, 503, 504))
             if retry and attempt < MAX_RETRIES and elapsed < MAX_TOTAL_RETRY_SECONDS:
                 try:
                     wait = min(float(resp.headers.get("Retry-After", "")), 30.0)
@@ -157,10 +170,12 @@ class GeneratedClient:
             body: Any = resp.json() if resp.content else None
         except ValueError:
             body = None
-        if resp.status_code >= 400:
-            raise CloudflareApiError(resp.status_code, _errors(body), "POST" if write else method)
-        if isinstance(body, dict) and body.get("success") is False:
-            raise CloudflareApiError(resp.status_code, _errors(body), "POST" if write else method)
+        if resp.status_code >= 300 or (isinstance(body, dict) and body.get("success") is False):
+            raise CloudflareApiError(resp.status_code, _errors(body), method, write)
+        if write and resp.status_code == 200 and (not resp.content or body in ({}, [])):
+            raise CloudflareApiError(200, [], method, True)  # an empty 200 confirms nothing
         if body is None and resp.content:
+            if write:
+                return {"raw_response": resp.text[:300]}  # a 200 that is not JSON confirms nothing
             return {"content_type": ctype.split(";")[0], "text": resp.text[:MAX_TEXT]}
         return slim_envelope(body)

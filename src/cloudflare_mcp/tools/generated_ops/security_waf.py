@@ -10014,7 +10014,7 @@ OPS = [{'name': 'cloudflare_list_abuse_reports',
  {'name': 'cloudflare_token_validation_rules_preview',
   'method': 'POST',
   'path': '/zones/{zone_id}/token_validation/rules/preview',
-  'cls': 'write',
+  'cls': 'restricted_read',
   'summary': "Preview a token validation rule. Returns zone operations annotated as included or excluded to preview the rule's coverage "
              'before creation.',
   'params': [{'py': 'zone_id',

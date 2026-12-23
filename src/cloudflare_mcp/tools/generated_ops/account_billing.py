@@ -3827,7 +3827,7 @@ OPS = [{'name': 'cloudflare_accounts_list_accounts',
  {'name': 'cloudflare_accounts_logs_explorer_query_post',
   'method': 'POST',
   'path': '/accounts/{account_id}/logs/explorer/query/sql',
-  'cls': 'write',
+  'cls': 'restricted_read',
   'summary': 'Run a log query. Run a SQL query against account-level datasets. Timestamp fields are RFC3339 strings. Filter with: WHERE '
              "{timestamp_field} >= now() - INTERVAL '30' DAY WHERE {timestamp_field} >= '2026-04-01T00:00:00Z' WHERE {timestamp_field} "
              "BETWEEN '2026-04-01T00:00:00Z' AND '2026-04-30T23:59:59Z' List configured…",
@@ -10712,7 +10712,7 @@ OPS = [{'name': 'cloudflare_accounts_list_accounts',
  {'name': 'cloudflare_zones_logs_explorer_query_post',
   'method': 'POST',
   'path': '/zones/{zone_id}/logs/explorer/query/sql',
-  'cls': 'write',
+  'cls': 'restricted_read',
   'summary': 'Run a log query. Run a SQL query against zone-level datasets. Timestamp fields are RFC3339 strings. Filter with: WHERE '
              "{timestamp_field} >= now() - INTERVAL '30' DAY WHERE {timestamp_field} >= '2026-04-01T00:00:00Z' WHERE {timestamp_field} "
              "BETWEEN '2026-04-01T00:00:00Z' AND '2026-04-30T23:59:59Z' List configured zo…",
@@ -11534,7 +11534,7 @@ OPS = [{'name': 'cloudflare_accounts_list_accounts',
  {'name': 'cloudflare_generated_post_account_or_zone_account_or_zon_ca1224',
   'method': 'POST',
   'path': '/{account_or_zone}/{account_or_zone_id}/logs/explorer/query/sql',
-  'cls': 'write',
+  'cls': 'restricted_read',
   'summary': 'Run a log query. Run a SQL query against account or zone-level datasets. Timestamp fields are RFC3339 strings. Filter with: '
              "WHERE {timestamp_field} >= now() - INTERVAL '30' DAY WHERE {timestamp_field} >= '2026-04-01T00:00:00Z' WHERE "
              "{timestamp_field} BETWEEN '2026-04-01T00:00:00Z' AND '2026-04-30T23:59:59Z' List co…",

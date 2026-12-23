@@ -932,7 +932,7 @@ OPS = [{'name': 'cloudflare_ip_address_management_address_maps_list_address_maps
  {'name': 'cloudflare_ip_address_management_prefixes_validate_prefix',
   'method': 'POST',
   'path': '/accounts/{account_id}/addressing/prefixes/{prefix_id}/validate',
-  'cls': 'restricted_read',
+  'cls': 'write',
   'summary': 'Validate Prefix. Triggers a new prefix validation. The checks run asynchronously and include IRR, RPKI, prefix ownership, '
              'and, when applicable, ASN ownership and Autonomous System Provider Authorization (ASPA). Use Prefix Details to monitor the '
              'results. Approval does not advertise the prefix or activate traffic.',

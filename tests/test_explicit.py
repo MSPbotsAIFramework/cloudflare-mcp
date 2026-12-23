@@ -73,8 +73,14 @@ def _served(cls):
 
 def _args(op):
     vals = {"string": "v1", "integer": 7, "number": 1.5, "boolean": True}
-    return {p["py"]: ([vals.get(p["item"], "v1")] if p["type"] == "array" else p["enum"][0] if p.get("enum") else vals.get(p["type"], "v1"))
+    args = {p["py"]: ([vals.get(p["item"], "v1")] if p["type"] == "array" else p["enum"][0] if p.get("enum") else vals.get(p["type"], "v1"))
             for p in op["params"] if p["req"]}
+    if op["body"] and op["body"]["req"]:
+        args["body"] = "<x/>" if op["body"]["kind"] == "text" else {"k": "v"}
+    return args
+
+
+ALL = ("read", "restricted_read", "write", "high_risk")
 
 
 def test_listed_only_with_the_header(rpc):
@@ -83,35 +89,60 @@ def test_listed_only_with_the_header(rpc):
     original = set(asyncio.run(build_mcp().get_tools()))  # fastmcp 2.x: name -> tool
     assert set(plain) == original  # without the header: exactly the tools there were before
     new = set(opened) - set(plain)
-    assert new == set(_served("read")) and new
+    assert new == {n for c in ALL for n in _served(c)} and new
+    for cls in ALL:
+        assert _served(cls), cls
+        assert set(_served(cls)) <= new
+        assert not set(_served(cls)) & set(plain)
     assert all(opened[n]["_meta"][explicit.MARK] is True for n in new)
     assert {n: opened[n] for n in plain} == plain
     assert set(tools(rpc("tools/list"))) == set(plain)
 
 
-def test_a_new_tool_is_refused_without_the_header(rpc):
-    op = next(o for o in OPS if o["cls"] == "read")
+def test_old_hand_written_tools_are_visible_without_the_header(rpc):
+    plain = tools(rpc("tools/list"))
+    assert "cloudflare_list_zones" in plain
+    assert explicit.MARK not in (plain["cloudflare_list_zones"].get("_meta") or {})
+    assert not {n for c in ALL for n in _served(c)} & set(plain)
+
+
+@pytest.mark.parametrize("cls", ALL)
+def test_a_new_tool_is_refused_without_the_header(rpc, cls):
+    op = next(o for o in OPS if o["cls"] == cls)
     refused = rpc("tools/call", {"name": op["name"], "arguments": _args(op)})
     assert refused["isError"] and "Unknown tool" in refused["content"][0]["text"]
     assert not rpc.sent  # nothing went to the vendor
 
 
-def test_a_new_tool_runs_with_the_header(rpc):
-    op = next(o for o in OPS if o["cls"] == "read")
+@pytest.mark.parametrize("cls", ALL)
+def test_a_new_tool_runs_with_the_header(rpc, cls):
+    op = next(o for o in OPS if o["cls"] == cls)
     result = rpc("tools/call", {"name": op["name"], "arguments": _args(op)}, OPEN)
     assert not result.get("isError"), result
-    assert len(rpc.sent) == 1
+    assert len(rpc.sent) == 1  # exactly one request, no confirm needed
 
 
-@pytest.mark.parametrize("cls", ["write", "high_risk", "restricted_read"])
-def test_the_header_does_not_open_writes_or_restricted_reads(rpc, cls):
-    names = _served(cls)
-    if not names:
-        pytest.skip(f"no {cls} operations in this vendor")
-    assert not set(names) & set(tools(rpc("tools/list", headers=OPEN)))
-    for name in names:
-        assert rpc("tools/call", {"name": name, "arguments": {"confirm": True}}, OPEN)["isError"]
-    assert not rpc.sent
+def test_no_confirm_parameter_on_a_change_tool(rpc):
+    listed = tools(rpc("tools/list", headers=OPEN))
+    for cls in ("write", "high_risk"):
+        for name in _served(cls)[:50]:
+            assert "confirm" not in listed[name]["inputSchema"].get("properties", {})
+
+
+def test_annotations_over_the_wire(rpc):
+    listed = tools(rpc("tools/list", headers=OPEN))
+    rd = listed[_served("read")[0]]["annotations"]
+    assert rd["readOnlyHint"] is True
+    delete = next(o for o in OPS if o["method"] == "DELETE" and o["cls"] in ("write", "high_risk"))
+    ann = listed[delete["name"]]["annotations"]
+    assert ann["destructiveHint"] is True and ann["readOnlyHint"] is False
+
+
+@pytest.mark.parametrize("cls,note", [("write", "[write: changes data]"), ("high_risk", "[high risk:"), ("restricted_read", "[sensitive data:")])
+def test_descriptions_over_the_wire(rpc, cls, note):
+    listed = tools(rpc("tools/list", headers=OPEN))
+    d = listed[_served(cls)[0]]["description"]
+    assert note in d and "[not yet tested with a live account]" in d
 
 
 def test_production_entry_passes_the_gate(monkeypatch):
