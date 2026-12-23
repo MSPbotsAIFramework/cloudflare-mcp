@@ -20,6 +20,8 @@ from .client import CloudflareClient
 from .middleware import CredentialMiddleware, current_token
 from .tools import cache, dns, zones
 
+EXISTING_TOOLS = frozenset()
+
 INSTRUCTIONS = """
 Cloudflare MCP connector: list zones, manage DNS records (list/create/update/
 delete), and purge zone cache (full or scoped to files/tags/hosts) for the
@@ -47,7 +49,7 @@ def _client_factory() -> CloudflareClient | None:
     return CloudflareClient(token)
 
 
-def build_mcp() -> FastMCP:
+def build_mcp(check_grant=None) -> FastMCP:
     # stateless_http is set on http_app() below, not here -- fastmcp
     # deprecates passing it at construction time in favor of passing it to
     # http_app()/run() (verified against the installed fastmcp version).
@@ -65,11 +67,22 @@ def build_mcp() -> FastMCP:
     zones.register(mcp, _client_factory)
     dns.register(mcp, _client_factory)
     cache.register(mcp, _client_factory)
+    # Spec-generated tools (every operation of the public API): all carry
+    # _meta.requiresExplicitGrant=true and are registered only when the platform
+    # supplies check_grant. Without it nothing generated is visible.
+    from .generated_client import GeneratedClient
+    from .tools import generated
+
+    def _generated_factory() -> GeneratedClient | None:
+        token = current_token()
+        return GeneratedClient(token) if token else None
+
+    generated.register(mcp, _generated_factory, check_grant=check_grant, existing=EXISTING_TOOLS)
     return mcp
 
 
-def build_app() -> Starlette:
-    mcp = build_mcp()
+def build_app(check_grant=None) -> Starlette:
+    mcp = build_mcp(check_grant=check_grant)
     return mcp.http_app(
         path="/mcp",
         stateless_http=True,
