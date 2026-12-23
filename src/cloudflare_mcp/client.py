@@ -14,7 +14,7 @@ from typing import Any
 
 import httpx
 
-from .errors import ToolError
+from .errors import NOT_RUN, UNKNOWN, ToolError
 from .settings import settings
 
 CONNECT_TIMEOUT = 5.0
@@ -67,6 +67,7 @@ class CloudflareClient:
         structured error vocabulary. Raises ToolError on any failure; never
         raises a bare httpx/network exception past this method.
         """
+        write = method != "GET"
         attempt = 0
         elapsed = 0.0
         last_exc: Exception | None = None
@@ -79,18 +80,21 @@ class CloudflareClient:
                     params=params,
                     json=json_body,
                     headers=self._headers(),
+                    follow_redirects=False,
                 )
-            except (httpx.ConnectError, httpx.TimeoutException) as exc:
+            except httpx.HTTPError as exc:
+                if write:  # sent once: the change may have been applied
+                    raise ToolError("upstream_error", UNKNOWN, False) from exc
                 last_exc = exc
-                if attempt == MAX_RETRIES or elapsed >= MAX_TOTAL_RETRY_SECONDS:
-                    raise ToolError("upstream_error", f"Network error calling Cloudflare: {exc}") from exc
+                if not isinstance(exc, (httpx.ConnectError, httpx.TimeoutException)) or attempt == MAX_RETRIES or elapsed >= MAX_TOTAL_RETRY_SECONDS:
+                    raise ToolError("upstream_error", "Network error calling Cloudflare.") from exc
                 sleep_for = min(2**attempt, 10)
                 await asyncio.sleep(sleep_for)
                 elapsed += sleep_for
                 attempt += 1
                 continue
 
-            if response.status_code in RETRY_STATUS_CODES and attempt < MAX_RETRIES and elapsed < MAX_TOTAL_RETRY_SECONDS:
+            if not write and response.status_code in RETRY_STATUS_CODES and attempt < MAX_RETRIES and elapsed < MAX_TOTAL_RETRY_SECONDS:
                 retry_after = response.headers.get("Retry-After")
                 try:
                     sleep_for = float(retry_after) if retry_after else min(2**attempt, 10)
@@ -101,39 +105,49 @@ class CloudflareClient:
                 attempt += 1
                 continue
 
-            return self._parse(response)
+            return self._parse(response, write)
 
         # Exhausted retries without a usable response.
-        raise ToolError("upstream_error", f"Cloudflare request failed after retries: {last_exc}")
+        raise ToolError("upstream_error", "Cloudflare request failed after retries.")
 
-    def _parse(self, response: httpx.Response) -> dict[str, Any]:
+    def _parse(self, response: httpx.Response, write: bool = False) -> dict[str, Any]:
         status = response.status_code
 
         try:
             body = response.json()
         except ValueError:
-            body = {}
+            body = None
+        if not isinstance(body, dict):
+            body = {} if body is None else {"result": body}
 
         errors = body.get("errors") or []
+
+        if write and status == 429:
+            raise ToolError("rate_limited", NOT_RUN, True)
+        if write and (status >= 500 or status in (408,) or 300 <= status < 400):
+            raise ToolError("upstream_error", UNKNOWN, False)
+        if 300 <= status < 400:
+            raise ToolError("upstream_error", f"Cloudflare answered with a redirect (HTTP {status}); it was not followed.", False)
 
         if status in (401, 403):
             # Cloudflare rejected the token itself (revoked/invalid/insufficient
             # scope). The header was present (middleware already checked
             # that) -- this is the upstream's own authorization decision.
-            raise ToolError("unauthorized", _first_message(errors) or "Cloudflare rejected the supplied API token")
+            raise ToolError("unauthorized", _first_message(errors) or "Cloudflare rejected the supplied API token", False)
         if status == 404:
             raise ToolError("not_found", _first_message(errors) or "Resource not found")
         if status == 429:
             raise ToolError("rate_limited", _first_message(errors) or "Cloudflare rate limit exceeded")
         if status == 400 or _invalid_request_code(errors):
             raise ToolError("invalid_argument", _first_message(errors) or "Cloudflare rejected the request arguments")
-        if status >= 500:
-            raise ToolError("upstream_error", _first_message(errors) or f"Cloudflare returned HTTP {status}")
         if status >= 400:
-            raise ToolError("upstream_error", _first_message(errors) or f"Cloudflare returned HTTP {status}")
+            raise ToolError("upstream_error", _first_message(errors) or f"Cloudflare returned HTTP {status}", False if write else None)
 
         if body.get("success") is False:
-            raise ToolError("upstream_error", _first_message(errors) or "Cloudflare reported success=false")
+            raise ToolError("invalid_argument" if write else "upstream_error", _first_message(errors) or "Cloudflare reported success=false", False)
+
+        if write and (not response.content or "success" not in body and "result" not in body):
+            raise ToolError("upstream_error", UNKNOWN, False)  # empty or non-JSON 200 confirms nothing
 
         return body
 
